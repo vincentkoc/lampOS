@@ -16,6 +16,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # These contracts read the imager scripts and create their own fixtures.
+          sparse-checkout: scripts/imager
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -61,6 +64,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Cone mode also retains system/VERSION_WEB, read by vite.config.ts.
+          sparse-checkout: system/web
       - uses: actions/setup-node@v4
         with:
           node-version: '20'

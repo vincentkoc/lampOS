@@ -3,6 +3,16 @@
 `.github/workflows/ci.yml` runs Go build/vet/tests, web build/lint, and Python
 checks on pushes and pull requests. Python uses 3.12, matching the HAL runtime.
 
+The image-builder and web jobs use sparse checkouts of `scripts/imager/` and
+`system/web/`, respectively. Git cone mode also keeps files in ancestor
+directories, including `system/VERSION_WEB`, which Vite reads during the web
+build. This avoids fetching unrelated source and assets for those jobs; all
+their existing tests and build/lint commands still run. If either job gains a
+dependency outside its checkout, expand the checkout or restore the full tree
+before relying on its result. Go and Python keep full checkouts: their tests
+read across the repository, and the Python syntax gate checks every tracked
+Python source.
+
 Run the Python source gate locally with:
 
 ```bash
