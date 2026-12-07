@@ -413,6 +413,18 @@ jobs:
           # Already zstd.
           compression-level: 0
           overwrite: true
+      - name: retain qualification producer diagnostics
+        if: ${{ always() && env.LAMPOS_FORK_QUALIFICATION == 'true' }}
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: lampos-qualification-producer-diagnostics
+          path: |
+            ${{ runner.temp }}/qualification/nextest-version.stdout
+            ${{ runner.temp }}/qualification/nextest-version.stderr
+            ${{ runner.temp }}/qualification/commands.json
+          if-no-files-found: warn
+          retention-days: 1
       # The cache this job restored, `none` when cold, as arm64-release records its
       # own: lamp-voice's push reuses this run only when each is lamp-voice's alone.
       - name: record the restored cache (a train's pull request)

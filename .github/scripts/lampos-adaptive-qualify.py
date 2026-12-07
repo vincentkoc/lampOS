@@ -7,6 +7,7 @@ JSON and JUnit contracts are pinned to nextest 0.9.152 (source 26ebeda79b9):
 nexte.st/docs/ci-features/archiving and /docs/machine-readable/junit.
 """
 import argparse
+from datetime import date
 import hashlib
 import json
 import math
@@ -200,10 +201,39 @@ def transport(plan, directory, commands):
 
 
 def nextest_version(raw):
-    match = re.fullmatch(r"cargo-nextest ([0-9]+\.[0-9]+\.[0-9]+)(?: [^\r\n]+)?", raw.strip())
-    require(match and match[1] == NEXTEST,
+    """Validate nextest's short/long formats without normalizing raw evidence."""
+    lines = raw.removesuffix("\n").split("\n")
+    header = re.fullmatch(
+        r"cargo-nextest ([0-9]+\.[0-9]+\.[0-9]+)"
+        r"(?: \(([0-9a-f]{9,40}) ([0-9]{4}-[0-9]{2}-[0-9]{2})\))?", lines[0])
+    require(header and header[1] == NEXTEST,
             "unreviewed nextest version; expected " + NEXTEST)
-    return match[1]
+    short_hash, commit_date = header[2], header[3]
+    if commit_date is not None:
+        try:
+            date.fromisoformat(commit_date)
+        except ValueError as error:
+            raise Invalid("invalid nextest commit date") from error
+    if len(lines) == 1:
+        return header[1]
+    fields = {}
+    for line in lines[1:]:
+        field = re.fullmatch(r"(release|host|commit-hash|commit-date): (\S+)", line)
+        require(field is not None, "unknown or malformed nextest version field")
+        require(field[1] not in fields, "duplicate nextest version field")
+        fields[field[1]] = field[2]
+    required = {"release", "host"}
+    if short_hash is not None:
+        required |= {"commit-hash", "commit-date"}
+    require(set(fields) == required, "missing or unexpected nextest version fields")
+    require(fields["release"] == header[1], "conflicting nextest release")
+    require(re.fullmatch(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+", fields["host"]),
+            "invalid nextest host")
+    if short_hash is not None:
+        require(SHA.fullmatch(fields["commit-hash"])
+                and fields["commit-hash"].startswith(short_hash)
+                and fields["commit-date"] == commit_date, "conflicting nextest commit")
+    return header[1]
 
 
 def prepare(directory):

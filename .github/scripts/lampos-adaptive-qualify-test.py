@@ -16,6 +16,13 @@ SPEC = importlib.util.spec_from_file_location("qualify", Path(__file__).with_nam
 q = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(q)
 ROOT = Path(__file__).resolve().parents[2]
+HOSTED_VERSION = (
+    "cargo-nextest 0.9.152 (26ebeda79 2026-11-13)\n"
+    "release: 0.9.152\n"
+    "commit-hash: 26ebeda79b9ae1d008cf64ddb01984bcaa6e1239\n"
+    "commit-date: 2026-11-13\n"
+    "host: aarch64-unknown-linux-gnu\n"
+)
 
 
 def metadata():
@@ -143,12 +150,84 @@ class Contracts(unittest.TestCase):
                 with patch.object(q, "read", return_value=bad), self.assertRaises(q.Invalid):
                     q.event_context()
 
+    def test_version_accepts_actual_five_line_hosted_output(self):
+        for raw in (HOSTED_VERSION, HOSTED_VERSION.removesuffix("\n")):
+            self.assertEqual(q.nextest_version(raw), q.NEXTEST)
+
+    def test_version_accepts_supported_short_forms(self):
+        for header in ("cargo-nextest 0.9.152", HOSTED_VERSION.splitlines()[0],
+                       "cargo-nextest 0.9.152 (26ebeda79b9ae1d008cf64ddb01984bcaa6e1239 2026-11-13)"):
+            for suffix in ("", "\n"):
+                self.assertEqual(q.nextest_version(header + suffix), q.NEXTEST)
+
+    def test_version_accepts_long_form_without_commit_info(self):
+        raw = "cargo-nextest 0.9.152\nrelease: 0.9.152\nhost: x86_64-apple-darwin\n"
+        self.assertEqual(q.nextest_version(raw), q.NEXTEST)
+
     def test_version_is_exact_and_not_shell_input(self):
-        self.assertEqual(q.nextest_version("cargo-nextest 0.9.152 (abc 2026-11-13)\n"), q.NEXTEST)
-        for value in ("cargo-nextest 0.9.151", "cargo-nextest 0.9.153", "0.9.152",
-                      "cargo-nextest 0.9.152\nanything", "cargo-nextest $(false)"):
-            with self.assertRaises(q.Invalid):
-                q.nextest_version(value)
+        for version in ("0.9.151", "0.9.153", "0.9.152-beta.1", "0.9.152+custom", "$(false)"):
+            with self.subTest(version=version), self.assertRaises(q.Invalid):
+                q.nextest_version(HOSTED_VERSION.replace("0.9.152", version, 1))
+
+    def test_version_rejects_malformed_prefix_and_header(self):
+        for raw in ("0.9.152", "nextest 0.9.152", "cargo nextest 0.9.152",
+                    " cargo-nextest 0.9.152", "cargo-nextest 0.9.152 junk",
+                    "cargo-nextest 0.9.152 (abc 2026-11-13)",
+                    "cargo-nextest 0.9.152 (26ebeda7z 2026-11-13)",
+                    "cargo-nextest 0.9.152 (26ebeda79 2026-02-30)",
+                    "cargo-nextest 0.9.152 (26ebeda79 2026-11-13",
+                    "cargo-nextest 0.9.152 (26ebeda79 2026-1-3)", ""):
+            with self.subTest(raw=raw), self.assertRaises(q.Invalid):
+                q.nextest_version(raw)
+
+    def test_version_rejects_conflicting_release(self):
+        for version in ("0.9.151", "0.9.152-beta.1"):
+            with self.subTest(version=version), self.assertRaises(q.Invalid):
+                q.nextest_version(HOSTED_VERSION.replace("release: 0.9.152", "release: " + version))
+
+    def test_version_rejects_duplicate_fields_including_identical(self):
+        for field in HOSTED_VERSION.splitlines()[1:]:
+            for duplicate in (field, field.split(":")[0] + ": conflicting"):
+                with self.subTest(duplicate=duplicate), self.assertRaises(q.Invalid):
+                    q.nextest_version(HOSTED_VERSION + duplicate + "\n")
+
+    def test_version_rejects_conflicting_commit_fields(self):
+        for before, after in (
+                ("commit-hash: 26e", "commit-hash: 36e"),
+                ("26ebeda79b9ae1d008cf64ddb01984bcaa6e1239", "26ebeda79"),
+                ("commit-date: 2026-11-13", "commit-date: 2026-11-14"),
+                ("commit-date: 2026-11-13", "commit-date: 2026-02-30")):
+            with self.subTest(after=after), self.assertRaises(q.Invalid):
+                q.nextest_version(HOSTED_VERSION.replace(before, after))
+
+    def test_version_rejects_missing_and_unexpected_commit_fields(self):
+        for field in HOSTED_VERSION.splitlines()[1:]:
+            with self.subTest(field=field), self.assertRaises(q.Invalid):
+                q.nextest_version(HOSTED_VERSION.replace(field + "\n", ""))
+        with self.assertRaises(q.Invalid):
+            q.nextest_version(HOSTED_VERSION.replace(" (26ebeda79 2026-11-13)", ""))
+
+    def test_version_rejects_unknown_fields_trailing_junk_and_extra_header(self):
+        for extra in ("anything", "features: all", "cargo-nextest 0.9.152", ""):
+            with self.subTest(extra=extra), self.assertRaises(q.Invalid):
+                q.nextest_version(HOSTED_VERSION + extra + "\n")
+        for raw in (HOSTED_VERSION.replace("host:", "host :"),
+                    HOSTED_VERSION.replace("release: ", "release:\t"),
+                    HOSTED_VERSION.replace("aarch64-unknown-linux-gnu", "host with spaces"),
+                    HOSTED_VERSION.replace("aarch64-unknown-linux-gnu", ""),
+                    HOSTED_VERSION.replace("aarch64-unknown-linux-gnu", "not-a-host!")):
+            with self.subTest(raw=raw), self.assertRaises(q.Invalid):
+                q.nextest_version(raw)
+
+    def test_version_capture_retains_exact_raw_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            raw = HOSTED_VERSION.encode()
+            output = q.run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(" + repr(raw) + ")"],
+                           directory, "nextest-version", [])
+            self.assertEqual(q.nextest_version(output), q.NEXTEST)
+            self.assertEqual(output.encode(), raw)
+            self.assertEqual((directory / "nextest-version.stdout").read_bytes(), raw)
 
     def test_inventory_filter_match_not_ignored_or_test_count(self):
         value = listing({("lamp-voice", "included"): "lamp-voice"})
@@ -454,6 +533,25 @@ class EndToEndEvidence(unittest.TestCase):
                 q.consume(self.producer, self.digest, self.archive, output, "selected")
             run.assert_not_called()
         self.assertEqual(q.read(output / "result.json")["status"], "failed")
+
+    def test_consumer_rejects_semantically_equal_but_different_raw_version(self):
+        prepared = q.read(self.producer / "prepared.json")
+        self.assertEqual(q.nextest_version(prepared["nextest_raw"]), q.nextest_version(HOSTED_VERSION))
+        with patch.object(q, "verify", return_value=({"prepared": prepared}, {}, self.picked)), \
+                patch.object(q, "transport"), patch.object(q, "run", return_value=HOSTED_VERSION) as run:
+            with self.assertRaisesRegex(q.Invalid, "consumer nextest differs from producer"):
+                q.consume(self.producer, self.digest, self.archive, self.root / "run", "selected")
+            run.assert_called_once()
+        self.assertEqual(q.read(self.root / "run/result.json")["status"], "failed")
+
+    def test_rehashed_semantically_equal_version_evidence_still_fails(self):
+        directory = self.results / "selected"
+        (directory / "nextest-version.stdout").write_text(HOSTED_VERSION)
+        value = q.read(directory / "result.json")
+        value["files"]["nextest-version.stdout"] = q.digest(directory / "nextest-version.stdout")
+        q.save(directory / "result.json", value)
+        with self.assertRaisesRegex(q.Invalid, "version evidence mismatch"):
+            self.check()
 
     def test_cli_failure_emits_failed_aggregate_and_nonzero(self):
         env = {**os.environ, "RELEASE_RESULT": "failure", "MATRIX_RESULT": "success"}
