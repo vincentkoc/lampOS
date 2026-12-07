@@ -216,6 +216,12 @@ class Contracts(unittest.TestCase):
 
     def test_admissions_and_gates(self):
         for workflow in (ARM, CLIPPY):
+            push = workflow.split("  push:\n")[1].split("  pull_request:\n")[0]
+            pull = workflow.split("  pull_request:\n")[1].split("  workflow_dispatch:")[0]
+            self.assertEqual(re.search(r"branches: (.+)", push)[1], "['lamp-voice']")
+            self.assertEqual(re.search(r"branches: (.+)", pull)[1],
+                             "['lamp-voice', 'first/voice-cascade-gemini', 'ci/qualification-base-20261207']")
+            self.assertNotIn("pull_request_target", workflow)
             for script in ("lampos-pr-crates.py", "lampos-pr-crates-test.py"):
                 for section in ("push", "pull_request"):
                     block = workflow.split("  " + section + ":\n")[1].split("\n  ", 1)[0] if section == "push" else workflow.split("  pull_request:\n")[1].split("  workflow_dispatch:")[0]
@@ -230,11 +236,44 @@ class Contracts(unittest.TestCase):
             block = ARM.split("  " + job + ":\n")[1].split("  " + following + ":\n")[0]
             self.assertNotIn("continue-on-error:", block)
         self.assertIn("--no-tests=pass", ARM)
+        predicate = ("github.repository == 'vincentkoc/lampOS' && github.event_name == 'pull_request' && "
+                     "github.event.pull_request.base.ref == 'ci/qualification-base-20261207' && "
+                     "github.event.pull_request.head.repo.full_name == 'vincentkoc/lampOS' && "
+                     "github.event.pull_request.head.ref == 'ci/adaptive-full-shadow-20261207' && "
+                     "github.event.pull_request.draft == false")
+        self.assertEqual(ARM.count(predicate), 3)  # workflow env and both new job guards
+        for job in ("arm64", "arm64-release"):
+            block = ARM.split("  " + job + ":\n")[1].split("\n  #", 1)[0]
+            self.assertEqual(block.count("&& env.LAMPOS_FORK_QUALIFICATION != 'true'"), 3)
+            self.assertIn("if: ${{ inputs.full || env.LAMPOS_FORK_QUALIFICATION == 'true' }}", block)
+            self.assertIn("if [ -e lampOS/target ] || [ -L lampOS/target ]; then", block)
+            if job == "arm64":
+                cache_save = block.split("      - name: save the cache\n")[1]
+                self.assertIn("github.ref == 'refs/heads/lamp-voice'", cache_save)
+                self.assertIn("github.base_ref == 'first/voice-cascade-gemini'", cache_save)
+                self.assertNotIn("ci/qualification-base-20261207", cache_save)
+            else:
+                self.assertNotIn("actions/cache/save", block)
+        consumers = ARM.split("  adaptive-qualification:\n")[1].split("  adaptive-qualification-check:\n")[0]
+        self.assertIn("lane: [full-1, full-2, full-3, full-4, selected]", consumers)
+        self.assertIn("fail-fast: false", consumers)
+        self.assertIn("tool: cargo-nextest@${{ steps.provenance.outputs.nextest }}", consumers)
+        self.assertIn("name: lampos-arm64-tests", consumers)
+        self.assertIn("if: always()", consumers)
+        self.assertNotIn("continue-on-error:", consumers)
+        self.assertNotIn("cargo nextest archive", consumers)
+        gate = ARM.split("  adaptive-qualification-check:\n")[1].split("\n  #", 1)[0]
+        self.assertIn("needs: [arm64, arm64-release, adaptive-qualification]", gate)
+        self.assertIn("RELEASE_RESULT: ${{ needs.arm64-release.result }}", gate)
+        self.assertIn("MATRIX_RESULT: ${{ needs.adaptive-qualification.result }}", gate)
+        self.assertNotIn("write", consumers + gate)
+        self.assertNotIn("name: lampOS — build and test on Linux ARM64", consumers + gate)
         build = ARM.split("  arm64:\n")[1].split("\n  arm64-release:")[0]
         self.assertLess(build.index("lampos-pr-crates-test.py"), build.index("- name: Rust"))
         self.assertGreater(build.index("lampos-pr-crates-test.py"), build.index("actions/checkout@"))
         self.assertEqual(re.findall(r"^  ([a-z][a-z0-9-]*):$", ARM.split("jobs:\n")[1], re.M),
-                         ["route", "reuse", "arm64", "arm64-release", "arm64-test", "cache",
+                         ["route", "reuse", "arm64", "arm64-release", "arm64-test",
+                          "adaptive-qualification", "adaptive-qualification-check", "cache",
                           "publish", "promote-stable", "report-full-run-failure", "mirror-cdn"])
 
     def test_fake_nextest_consumer(self):

@@ -27,7 +27,7 @@ on:
     branches: ['lamp-voice']
     paths: ['lampOS/**', '.github/workflows/lampos-clippy.yml', '.github/scripts/lampos-pr-crates.py', '.github/scripts/lampos-pr-crates-test.py', '.github/scripts/lampos-source-times.py', '.github/tools/lampos-promote/**']
   pull_request:
-    branches: ['lamp-voice', 'first/voice-cascade-gemini']
+    branches: ['lamp-voice', 'first/voice-cascade-gemini', 'ci/qualification-base-20261207']
     paths:
       - 'lampOS/**'
       - '!lampOS/docs/**/*.md'
