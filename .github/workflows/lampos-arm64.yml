@@ -19,18 +19,16 @@ name: lampOS on ARM64
 # 43145807401). Doc tests, the two tests with their own harness, the binaries'
 # artifact and the cache come from the build job only.
 #
-# The realtime group (tests that wait on the real clock, 977 s of the 1,191 s
-# of test time on 2026-10-15; nextest group `realtime` in
-# lampOS/.config/nextest.toml) runs only in the full run: every night, started
-# from main by .github/workflows/lampos-nightly.yml as a manual run of this
-# workflow on lamp-voice with `full`. It builds cold, with no cache (below).
-# A failed full run opens an issue. See
-# lampOS/docs/realtime-tests.md.
+# Profile `pr` includes the realtime group in every selected package, serially
+# within each runner. A full manual run uses `default`, four shards and a cold
+# build. The historical nightly dispatcher on main is not registered on the
+# current default branch; automatic full-run coverage is not established here.
+# See lampOS/docs/realtime-tests.md.
 #
-#            | runners | profile   | tests at once | realtime | crates tested
-# pull req.  | 1       | `pr`      | one per core  | skipped  | its own, their users, three readers (below)
-# lamp-voice | 3       | `pr`      | one per core  | skipped  | all (binaries for updates.md; on the Studio when route says so)
-# full       | 4       | `default` | one           | run      | all (cold: no cache)
+#            | runners | profile   | tests at once | crates tested
+# pull req.  | 1       | `pr`      | one per core  | affected, reverse users, three mandatory readers
+# lamp-voice | 3       | `pr`      | one per core  | all (or one runner on the Studio)
+# full       | 4       | `default` | one           | all (cold: no cache)
 #
 # A train's pull request (first/train-*) tests every crate, as lamp-voice's
 # push does; when lamp-voice's push is its merge with the same tree, the push
@@ -73,7 +71,7 @@ name: lampOS on ARM64
 # when it found nothing to restore, as before: nothing else saves a cache it
 # may read (its own, its base's or main's; the reviewer on #2454).
 #
-# Without the realtime group a pull request's tests run on one runner, as many
+# A pull request's tests run on one runner, as many
 # at once as it has cores. lamp-voice's push tests every
 # crate, 17.5 minutes on one runner by 11 Nov (42969353741), so it takes three,
 # each running the build job's archive in parallel (#6320, #6512); on the Studio's one slot it
@@ -86,7 +84,7 @@ name: lampOS on ARM64
 on:
   push:
     branches: ['lamp-voice']
-    paths: ['lampOS/**', '.github/workflows/lampos-arm64.yml', '.github/scripts/lampos-pr-crates.py', '.github/scripts/lampos-source-times.py', '.github/scripts/lampos-route*.py', '.github/scripts/lampos-publish*.py', '.github/scripts/lampos-reuse*.py', '.github/scripts/lampos-stable-notes*.py', '.github/tools/lampos-promote/**']
+    paths: ['lampOS/**', '.github/workflows/lampos-arm64.yml', '.github/scripts/lampos-pr-crates.py', '.github/scripts/lampos-pr-crates-test.py', '.github/scripts/lampos-source-times.py', '.github/scripts/lampos-route*.py', '.github/scripts/lampos-publish*.py', '.github/scripts/lampos-reuse*.py', '.github/scripts/lampos-stable-notes*.py', '.github/tools/lampos-promote/**']
   # A pull request that changes only docs a build never reads skips this run (the
   # project lead, 19 Oct 2026, #1711): the docs' and the role files' Markdown. The
   # docs that code or tests read are named again below, so a change to one still
@@ -100,7 +98,7 @@ on:
   # onto it gets its run on open and on each push (19 Oct 21:1x). Back to
   # lamp-voice alone once #1712 lands.
   pull_request:
-    branches: ['lamp-voice', 'first/voice-cascade-gemini']
+    branches: ['lamp-voice', 'first/voice-cascade-gemini', 'ci/qualification-base-20261207']
     paths:
       - 'lampOS/**'
       - '!lampOS/docs/**/*.md'
@@ -120,6 +118,7 @@ on:
       - 'lampOS/docs/updates.md'
       - '.github/workflows/lampos-arm64.yml'
       - '.github/scripts/lampos-pr-crates.py'
+      - '.github/scripts/lampos-pr-crates-test.py'
       - '.github/scripts/lampos-source-times.py'
       - '.github/scripts/lampos-route*.py'
       - '.github/scripts/lampos-publish*.py'
@@ -143,6 +142,10 @@ on:
         description: 'Promote an already published lamp-voice sequence to the stable feed; no product rebuild or signing (leave empty for a build)'
         type: string
         default: ''
+
+# This fork-only evidence lane neither changes production routing nor publishes.
+env:
+  LAMPOS_FORK_QUALIFICATION: ${{ github.repository == 'vincentkoc/lampOS' && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'ci/qualification-base-20261207' && github.event.pull_request.head.repo.full_name == 'vincentkoc/lampOS' && github.event.pull_request.head.ref == 'ci/adaptive-full-shadow-20261207' && github.event.pull_request.draft == false }}
 
 concurrency:
   # A full run has its own group, so a merge never cancels the nightly run.
@@ -265,7 +268,11 @@ jobs:
       actions: read  # a train's pull request lists lamp-voice's caches (#6556)
       contents: read
     outputs:
+      qualification_manifest: ${{ steps.qualification_seal.outputs.manifest }}
       picked: ${{ steps.scope.outputs.filter }}
+      picked_mode: ${{ steps.scope.outputs.mode }}
+      picked_args: ${{ steps.scope.outputs.args }}
+      picked_members: ${{ steps.scope.outputs.members }}
     steps:
       - name: system packages
         # A fresh runner's unattended-upgrades can hold dpkg's lock as the job
@@ -299,6 +306,11 @@ jobs:
         with:
           # A pull request's merge commit and its first parent (lamp-voice), for the crates it changes.
           fetch-depth: 2
+      - name: selector regression and source-read contracts
+        run: python3 -B -I .github/scripts/lampos-pr-crates-test.py
+      - name: qualification fixture contracts
+        if: env.LAMPOS_FORK_QUALIFICATION == 'true'
+        run: python3 -B -I .github/scripts/lampos-adaptive-qualify-test.py
       - name: Rust 1.96.0
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.96.0 -c clippy -c rustfmt
@@ -310,7 +322,7 @@ jobs:
       # checks the key each job restored (their markers) has no such entry.
       - name: lamp-voice's newest cache (a train's pull request)
         id: lv
-        if: ${{ runner.environment == 'github-hosted' && !inputs.full && startsWith(github.head_ref, 'first/train-') }}
+        if: ${{ runner.environment == 'github-hosted' && !inputs.full && startsWith(github.head_ref, 'first/train-') && env.LAMPOS_FORK_QUALIFICATION != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PREFIX: lampos-arm64-u2204-${{ hashFiles('lampOS/Cargo.lock') }}-
@@ -325,7 +337,7 @@ jobs:
         # Not for the full run, which builds cold (see the top). Not on the
         # Studio: it builds lamp-voice cold, and the cache job below renews
         # this one for pull requests. A train's: lamp-voice's exact key, no prefix.
-        if: ${{ runner.environment == 'github-hosted' && !inputs.full && (!startsWith(github.head_ref, 'first/train-') || steps.lv.outputs.key != '') }}
+        if: ${{ runner.environment == 'github-hosted' && !inputs.full && (!startsWith(github.head_ref, 'first/train-') || steps.lv.outputs.key != '') && env.LAMPOS_FORK_QUALIFICATION != 'true' }}
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -337,10 +349,10 @@ jobs:
             ${{ !startsWith(github.head_ref, 'first/train-') && format('lampos-arm64-u2204-{0}-', hashFiles('lampOS/Cargo.lock')) || '' }}
             ${{ !startsWith(github.head_ref, 'first/train-') && 'lampos-arm64-u2204-' || '' }}
       - name: unchanged source files get the cached build's times back
-        if: ${{ !inputs.full }}
+        if: ${{ !inputs.full && env.LAMPOS_FORK_QUALIFICATION != 'true' }}
         run: python3 -I .github/scripts/lampos-source-times.py
       - name: record fresh source times for the cold full run
-        if: ${{ inputs.full }}
+        if: ${{ inputs.full || env.LAMPOS_FORK_QUALIFICATION == 'true' }}
         # With no target/record, this only records checkout times for the cache
         # saved after the run. Any unexpected pre-existing target fails closed.
         run: |
@@ -357,14 +369,42 @@ jobs:
       - name: which crates a pull request tests
         id: scope
         if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'first/train-')
-        run: python3 -I .github/scripts/lampos-pr-crates.py
+        run: |
+          # Only the planner may fail open to full coverage; tests/builds still fail.
+          plan=$(mktemp "$RUNNER_TEMP/lampos-plan.XXXXXX")
+          trap 'rm -f "$plan"' EXIT
+          if ! GITHUB_OUTPUT="$plan" python3 -B -I .github/scripts/lampos-pr-crates.py; then
+            printf 'mode=full\nargs=--workspace\nfilter=all()\nmembers=\n' > "$plan"
+            echo 'planner-crash: running the full workspace' >&2
+          fi
+          cat "$plan" >> "$GITHUB_OUTPUT"
+      - name: prepare real narrow-selection evidence
+        if: env.LAMPOS_FORK_QUALIFICATION == 'true'
+        run: python3 -B -I .github/scripts/lampos-adaptive-qualify.py prepare --directory "$RUNNER_TEMP/qualification"
       # Every test binary of the workspace, built here once; the test job's runners
       # run it without compiling (#6512). Nothing else runs before its upload but the
       # cache save, so the shards start once it is up (#6556).
       - name: build the test binaries into a nextest archive
         working-directory: lampOS
         run: cargo nextest archive --locked --release --workspace --archive-file "$RUNNER_TEMP/lampos-tests.tar.zst"
+      - name: seal archive and source provenance
+        id: qualification_seal
+        if: env.LAMPOS_FORK_QUALIFICATION == 'true'
+        run: python3 -B -I .github/scripts/lampos-adaptive-qualify.py seal --directory "$RUNNER_TEMP/qualification" --archive "$RUNNER_TEMP/lampos-tests.tar.zst"
       - uses: actions/upload-artifact@v4
+        if: env.LAMPOS_FORK_QUALIFICATION == 'true'
+        timeout-minutes: 10
+        with:
+          name: lampos-arm64-tests
+          path: |
+            ${{ runner.temp }}/lampos-tests.tar.zst
+            ${{ runner.temp }}/qualification
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        if: env.LAMPOS_FORK_QUALIFICATION != 'true'
         timeout-minutes: 10
         with:
           name: lampos-arm64-tests
@@ -373,6 +413,18 @@ jobs:
           # Already zstd.
           compression-level: 0
           overwrite: true
+      - name: retain qualification producer diagnostics
+        if: ${{ always() && env.LAMPOS_FORK_QUALIFICATION == 'true' }}
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: lampos-qualification-producer-diagnostics
+          path: |
+            ${{ runner.temp }}/qualification/nextest-version.stdout
+            ${{ runner.temp }}/qualification/nextest-version.stderr
+            ${{ runner.temp }}/qualification/commands.json
+          if-no-files-found: warn
+          retention-days: 1
       # The cache this job restored, `none` when cold, as arm64-release records its
       # own: lamp-voice's push reuses this run only when each is lamp-voice's alone.
       - name: record the restored cache (a train's pull request)
@@ -473,7 +525,7 @@ jobs:
       # As the build job: a train's pull request restores only lamp-voice's cache (#6556).
       - name: lamp-voice's newest cache (a train's pull request)
         id: lv
-        if: ${{ runner.environment == 'github-hosted' && !inputs.full && startsWith(github.head_ref, 'first/train-') }}
+        if: ${{ runner.environment == 'github-hosted' && !inputs.full && startsWith(github.head_ref, 'first/train-') && env.LAMPOS_FORK_QUALIFICATION != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PREFIX: lampos-arm64-u2204-${{ hashFiles('lampOS/Cargo.lock') }}-
@@ -488,7 +540,7 @@ jobs:
         # Not for the full run, which builds cold (see the top). Not on the
         # Studio, as the build job. This job saves no cache: the build job's holds
         # this one's targets too. A train's: lamp-voice's exact key, no prefix.
-        if: ${{ runner.environment == 'github-hosted' && !inputs.full && (!startsWith(github.head_ref, 'first/train-') || steps.lv.outputs.key != '') }}
+        if: ${{ runner.environment == 'github-hosted' && !inputs.full && (!startsWith(github.head_ref, 'first/train-') || steps.lv.outputs.key != '') && env.LAMPOS_FORK_QUALIFICATION != 'true' }}
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -500,10 +552,10 @@ jobs:
             ${{ !startsWith(github.head_ref, 'first/train-') && format('lampos-arm64-u2204-{0}-', hashFiles('lampOS/Cargo.lock')) || '' }}
             ${{ !startsWith(github.head_ref, 'first/train-') && 'lampos-arm64-u2204-' || '' }}
       - name: unchanged source files get the cached build's times back
-        if: ${{ !inputs.full }}
+        if: ${{ !inputs.full && env.LAMPOS_FORK_QUALIFICATION != 'true' }}
         run: python3 -I .github/scripts/lampos-source-times.py
       - name: record fresh source times for the cold full run
-        if: ${{ inputs.full }}
+        if: ${{ inputs.full || env.LAMPOS_FORK_QUALIFICATION == 'true' }}
         # With no target/record, this only records checkout times for the cache
         # saved after the run. Any unexpected pre-existing target fails closed.
         run: |
@@ -639,19 +691,24 @@ jobs:
         with:
           name: lampos-arm64-tests
           path: ${{ runner.temp }}
-      - name: test (full run, every test one at a time; otherwise without the realtime group, in parallel)
+      - name: test (full run, every test one at a time; otherwise selected packages, including realtime)
         working-directory: lampOS
         # The two tests with their own harness (harness = false) cannot be listed by nextest; arm64-release runs them.
-        # Profile `pr` skips the realtime group (lampOS/.config/nextest.toml); the -E below is intersected with it.
+        # Profile `pr` includes realtime tests in the selected packages; the group stays serial.
         # A full run uses `default`: every test, one at a time. A pull request's picked crates narrow the -E.
         # On the Studio's 20-vCPU VM, 8 at a time: at 20, tests with a real 2 s bound were starved
         # (runs 40803036942 and 40807983463, 29 Oct); GitHub-hosted's 4 cores pass every one.
         env:
-          PICKED: ${{ needs.arm64.outputs.picked }}
+          PICKED_FILTER: ${{ needs.arm64.outputs.picked }}
+          PICKED_MODE: ${{ needs.arm64.outputs.picked_mode }}
+          PICKED_ARGS: ${{ needs.arm64.outputs.picked_args }}
+          PICKED_MEMBERS: ${{ needs.arm64.outputs.picked_members }}
         run: |
           echo "cores: $(nproc)"
           filter='not (binary_id(lamp-ipc::relay_signals) | binary_id(lamp-turn-end-wire::process))'
-          if [ -n "$PICKED" ]; then filter="$filter & ($PICKED)"; fi
+          # Missing or inconsistent transport selects all; no empty selection.
+          picked=$(python3 -B -I ../.github/scripts/lampos-pr-crates.py --filter) || picked='all()'
+          filter="$filter & ($picked)"
           # The archive extracts to target/, where the build job's paths (CARGO_BIN_EXE_*) point.
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/lampos-tests.tar.zst" \
             --workspace-remap . --extract-to . --extract-overwrite \
@@ -659,6 +716,113 @@ jobs:
             --no-tests=pass -j ${{ inputs.full && '1' || (needs.route.outputs.studio == 'true' && '8' || 'num-cpus') }} \
             --partition hash:${{ matrix.shard }}/${{ strategy.job-total }} \
             -E "$filter"
+
+
+  # Independent operator gate. Existing consumer/release/publication jobs stay unchanged.
+  adaptive-qualification:
+    needs: arm64
+    if: ${{ !cancelled() && needs.arm64.result == 'success' && github.repository == 'vincentkoc/lampOS' && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'ci/qualification-base-20261207' && github.event.pull_request.head.repo.full_name == 'vincentkoc/lampOS' && github.event.pull_request.head.ref == 'ci/adaptive-full-shadow-20261207' && github.event.pull_request.draft == false }}
+    name: Adaptive archive qualification (${{ matrix.lane }})
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      PRODUCER_MANIFEST: ${{ needs.arm64.outputs.qualification_manifest }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [full-1, full-2, full-3, full-4, selected]
+    steps:
+      - name: system packages
+        # A fresh runner's unattended-upgrades can hold dpkg's lock as the job
+        # starts (the Studio VM, run 40799231439, 29 Oct): apt waits up to 5 min.
+        run: |
+          # The runner's mirror can stop resolving (azure.archive.ubuntu.com, #6429):
+          # apt-get update exits 0 on fetch failures unless --error-on=any; then point the sources at a mirror that answers and try once more.
+          if ! sudo apt-get -o DPkg::Lock::Timeout=300 --error-on=any update; then
+            # Every *.ubuntu.com name stopped resolving on GitHub's runners (11 Nov), so
+            # take the first mirror outside that domain that serves this release.
+            if [ "$(dpkg --print-architecture)" = amd64 ]; then
+              ms="http://mirrors.edge.kernel.org/ubuntu http://mirrors.ocf.berkeley.edu/ubuntu"
+            else
+              ms="http://mirrors.ocf.berkeley.edu/ubuntu-ports http://ftp.tu-chemnitz.de/pub/linux/ubuntu-ports"
+            fi
+            c=$(. /etc/os-release; echo "$VERSION_CODENAME")
+            u=
+            for m in $ms; do
+              if curl -sfI -m 15 "$m/dists/$c/InRelease" >/dev/null; then u=$m; break; fi
+            done
+            [ -n "$u" ] || { echo "::error::no fallback mirror answers"; exit 1; }
+            echo "::warning::apt-get update failed; retrying with $u"
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+              [ -f "$f" ] && sudo sed -i -E "s#mirror\+file:/etc/apt/apt-mirrors\.txt|https?://[a-z0-9.-]*(archive\.ubuntu\.com/ubuntu|ports\.ubuntu\.com/ubuntu-ports)/?#$u#g" "$f"
+            done
+            sudo apt-get -o DPkg::Lock::Timeout=300 update
+          fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config clang libclang-dev libasound2-dev procps file
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          name: lampos-arm64-tests
+          path: ${{ runner.temp }}
+      - name: verify this run's archive and immutable source
+        id: provenance
+        run: python3 -B -I .github/scripts/lampos-adaptive-qualify.py verify --directory "$RUNNER_TEMP/qualification" --archive "$RUNNER_TEMP/lampos-tests.tar.zst"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ steps.provenance.outputs.nextest }}
+      - name: inventory and execute the same archive
+        env:
+          LANE: ${{ matrix.lane }}
+        run: python3 -B -I .github/scripts/lampos-adaptive-qualify.py run --directory "$RUNNER_TEMP/qualification" --archive "$RUNNER_TEMP/lampos-tests.tar.zst" --output "$RUNNER_TEMP/evidence-$LANE" --lane "$LANE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lampos-adaptive-evidence-${{ matrix.lane }}
+          path: ${{ runner.temp }}/evidence-${{ matrix.lane }}
+          if-no-files-found: error
+          retention-days: 7
+
+  adaptive-qualification-check:
+    needs: [arm64, arm64-release, adaptive-qualification]
+    if: ${{ always() && github.repository == 'vincentkoc/lampOS' && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'ci/qualification-base-20261207' && github.event.pull_request.head.repo.full_name == 'vincentkoc/lampOS' && github.event.pull_request.head.ref == 'ci/adaptive-full-shadow-20261207' && github.event.pull_request.draft == false }}
+    name: Adaptive archive qualification evidence gate
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      PRODUCER_MANIFEST: ${{ needs.arm64.outputs.qualification_manifest }}
+      RELEASE_RESULT: ${{ needs.arm64-release.result }}
+      MATRIX_RESULT: ${{ needs.adaptive-qualification.result }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          name: lampos-arm64-tests
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          pattern: lampos-adaptive-evidence-*
+          path: ${{ runner.temp }}/qualification-results
+      - name: fail closed on missing, failed, stale or unequal evidence
+        if: always()
+        run: python3 -B -I .github/scripts/lampos-adaptive-qualify.py check --directory "$RUNNER_TEMP/qualification" --output "$RUNNER_TEMP/qualification-results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lampos-adaptive-aggregate
+          path: ${{ runner.temp }}/qualification-results/aggregate.json
+          if-no-files-found: error
+          retention-days: 7
 
   # Pull requests restore lamp-voice's newest build (see the top), which
   # lamp-voice's own run saves. When that run is on the Studio, which saves
@@ -917,7 +1081,7 @@ jobs:
           cargo run --locked --manifest-path .github/tools/lampos-promote/Cargo.toml --bin lampos-notes -- --sequence "$PROMOTE_SEQUENCE"
 
   # A full run that fails opens an issue (or comments on the open one), so a
-  # realtime test broken by a merge is not left unseen: no other run has it.
+  # full-workspace or cold-build failure is not left unseen.
   report-full-run-failure:
     needs: [arm64, arm64-release, arm64-test]
     if: failure() && inputs.full && !inputs.promote_sequence
@@ -931,7 +1095,7 @@ jobs:
       BODY: >-
         The full ARM64 run (realtime tests included) failed on ${{ github.ref_name }} at
         ${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
-        Pull requests and merges skip the realtime group (lampOS/docs/realtime-tests.md),
+        Pull requests include realtime tests in selected packages (lampOS/docs/realtime-tests.md),
         so the change that broke it may have passed its own run.
         The full run builds cold and lamp-voice's publication build uses the cache (#6021):
         if a test fails here that passed in lamp-voice's run of the same commit, publication
